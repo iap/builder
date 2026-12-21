@@ -39,6 +39,8 @@ def test_pre_tool_call_blocks_ambiguous_or_escaping_rm_rf(tmp_path, monkeypatch)
         f"rm -rf {scratch}/*",  # glob
         "rm -rf relative/dir",
         f"rm -rf {scratch}/sub > /dev/null",  # redirection is not a plain rm invocation
+        f"rm -rf {scratch}/sub>{tmp_path}/victim.txt",  # attached redirect (Greptile P1)
+        f"ln -s {tmp_path} {scratch}/link; rm -rf {scratch}/link/sub",  # earlier segment changes the path
         f"rm -rf {scratch}/sub; rm -rf /",
     ):
         result = plugin._plugin_pre_tool_call("terminal", {"command": command})

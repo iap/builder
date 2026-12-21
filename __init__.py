@@ -79,8 +79,25 @@ _SCRATCH_ROOTS = (
     "/var/tmp",
 )
 _RM_FLAG_CHARS = frozenset("rRf")
-# Any expansion or globbing makes the operand unknowable from the string.
-_RM_OPAQUE_CHARS = ("$", "`", "*", "?", "[", "]", "{", "}", "~", "\\", "\n", "\r")
+# Any expansion, globbing or redirection makes the operand unknowable from
+# the string: shlex keeps an attached `>` inside the token, but the shell
+# treats it as a redirect that can truncate a file outside scratch.
+_RM_OPAQUE_CHARS = (
+    "$",
+    "`",
+    "*",
+    "?",
+    "[",
+    "]",
+    "{",
+    "}",
+    "~",
+    "\\",
+    "\n",
+    "\r",
+    "<",
+    ">",
+)
 
 
 def _is_dangerous(cmd: str) -> str | None:
@@ -156,13 +173,18 @@ def _plugin_pre_tool_call(
     if tool_name == "terminal":
         cmd = (args.get("command") or "").strip()
         # Check the full command and each token split on shell separators.
-        tokens = re.split(r"[;&|\n\r]+", cmd)
-        for segment in tokens:
-            segment = segment.strip()
-            if not segment:
-                continue
+        segments = [seg.strip() for seg in re.split(r"[;&|\n\r]+", cmd) if seg.strip()]
+        # The scratch allowance is only safe for a standalone command: an
+        # earlier segment can create a symlink that the later rm would follow
+        # (the guard resolves paths before any of the command runs).
+        standalone = len(segments) == 1
+        for segment in segments:
             matched = _is_dangerous(segment)
-            if matched in ("rm -rf ", "rm -fr ") and _rm_removes_only_scratch(segment):
+            if (
+                standalone
+                and matched in ("rm -rf ", "rm -fr ")
+                and _rm_removes_only_scratch(segment)
+            ):
                 matched = None
             if matched:
                 return {
