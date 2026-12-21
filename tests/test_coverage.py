@@ -15,7 +15,9 @@ def test_pre_tool_call_blocks_rm_rf_outside_scratch():
     import __init__ as plugin
 
     # Scratch paths are allowed since #124; anything else stays blocked.
-    result = plugin._plugin_pre_tool_call("terminal", {"command": "rm -rf /Users/iap/project"})
+    result = plugin._plugin_pre_tool_call(
+        "terminal", {"command": "rm -rf /Users/iap/project"}
+    )
     assert result is not None
     assert result["action"] == "block"
 
@@ -31,10 +33,10 @@ def test_pre_tool_call_blocks_ambiguous_or_escaping_rm_rf(tmp_path, monkeypatch)
 
     for command in (
         "rm -rf /",
-        f"rm -rf {scratch}",              # the scratch root itself
-        f"rm -rf {scratch}/../outside",   # resolves outside
-        'rm -rf "$D"',                   # expansion is unknowable from the string
-        f"rm -rf {scratch}/*",            # glob
+        f"rm -rf {scratch}",  # the scratch root itself
+        f"rm -rf {scratch}/../outside",  # resolves outside
+        'rm -rf "$D"',  # expansion is unknowable from the string
+        f"rm -rf {scratch}/*",  # glob
         "rm -rf relative/dir",
         f"rm -rf {scratch}/sub > /dev/null",  # redirection is not a plain rm invocation
         f"rm -rf {scratch}/sub; rm -rf /",
@@ -57,10 +59,14 @@ def test_pre_tool_call_allows_literal_rm_rf_inside_scratch(tmp_path, monkeypatch
         f"rm -fr {scratch / 'sub'}/nested",
         f"rm -Rf {scratch / 'sub'} {scratch / 'sub'}",
     ):
-        assert plugin._plugin_pre_tool_call("terminal", {"command": command}) is None, command
+        assert plugin._plugin_pre_tool_call("terminal", {"command": command}) is None, (
+            command
+        )
 
 
-def test_pre_tool_call_blocks_rm_rf_through_a_symlink_out_of_scratch(tmp_path, monkeypatch):
+def test_pre_tool_call_blocks_rm_rf_through_a_symlink_out_of_scratch(
+    tmp_path, monkeypatch
+):
     import __init__ as plugin
 
     scratch = tmp_path / "scratch"
@@ -74,7 +80,9 @@ def test_pre_tool_call_blocks_rm_rf_through_a_symlink_out_of_scratch(tmp_path, m
     monkeypatch.setattr(plugin, "_SCRATCH_ROOTS", (str(scratch),))
     monkeypatch.setattr(plugin.tempfile, "gettempdir", lambda: str(tmp_path / "other"))
 
-    result = plugin._plugin_pre_tool_call("terminal", {"command": f"rm -rf {scratch / 'link'}"})
+    result = plugin._plugin_pre_tool_call(
+        "terminal", {"command": f"rm -rf {scratch / 'link'}"}
+    )
     assert result is not None
     assert result["action"] == "block"
 

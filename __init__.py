@@ -162,10 +162,7 @@ def _plugin_pre_tool_call(
             if not segment:
                 continue
             matched = _is_dangerous(segment)
-            if (
-                matched in ("rm -rf ", "rm -fr ")
-                and _rm_removes_only_scratch(segment)
-            ):
+            if matched in ("rm -rf ", "rm -fr ") and _rm_removes_only_scratch(segment):
                 matched = None
             if matched:
                 return {
