@@ -13,6 +13,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
+import tempfile
 import threading
 from typing import Any
 
@@ -67,6 +69,19 @@ _WIN_FORMAT_DRIVE = re.compile(
 )
 _PRIVILEGE = ("sudo ", "su -", "su ", "pkexec ", "doas ")
 
+# Scratch roots where deleting one resolved subdirectory is routine cleanup,
+# not the catastrophic loss the guard exists to stop (issue #124). Resolved per
+# call - a symlink swapped after import must be followed - and matched strictly
+# below the root: the root itself stays blocked.
+_SCRATCH_ROOTS = (
+    "~/.hermes/cache/scratch",
+    "/tmp",
+    "/var/tmp",
+)
+_RM_FLAG_CHARS = frozenset("rRf")
+# Any expansion or globbing makes the operand unknowable from the string.
+_RM_OPAQUE_CHARS = ("$", "`", "*", "?", "[", "]", "{", "}", "~", "\\", "\n", "\r")
+
 
 def _is_dangerous(cmd: str) -> str | None:
     """Return the matching destructive pattern, or None.
@@ -86,6 +101,52 @@ def _is_dangerous(cmd: str) -> str | None:
     return None
 
 
+def _rm_removes_only_scratch(segment: str) -> bool:
+    """True when *segment* is a literal ``rm -rf`` whose targets all resolve
+    strictly inside a scratch root (issue #124).
+
+    Fail closed: anything not provably a scratch cleanup - expansion, glob,
+    relative operand, the root itself, a symlink escaping the root - is False,
+    so the caller keeps blocking it.
+    """
+    if any(ch in segment for ch in _RM_OPAQUE_CHARS):
+        return False
+    try:
+        tokens = shlex.split(segment)
+    except ValueError:
+        return False
+    if not tokens or tokens[0] != "rm":
+        return False
+    flags: list[str] = []
+    operands: list[str] = []
+    for token in tokens[1:]:
+        if token.startswith("-") and not operands:
+            flags.append(token)
+        else:
+            operands.append(token)
+    if not operands:
+        return False
+    chars = {ch for flag in flags for ch in flag[1:]}
+    if not {"r", "R"} & chars or "f" not in chars or not chars <= _RM_FLAG_CHARS:
+        return False
+    roots = []
+    for root in (*_SCRATCH_ROOTS, tempfile.gettempdir()):
+        try:
+            roots.append(os.path.realpath(os.path.expanduser(root)))
+        except OSError:
+            continue
+    for operand in operands:
+        if not os.path.isabs(operand):
+            return False
+        try:
+            target = os.path.realpath(operand)
+        except OSError:
+            return False
+        if not any(target.startswith(root + os.sep) for root in roots):
+            return False
+    return True
+
+
 def _plugin_pre_tool_call(
     tool_name: str,
     args: dict[str, Any],
@@ -101,6 +162,11 @@ def _plugin_pre_tool_call(
             if not segment:
                 continue
             matched = _is_dangerous(segment)
+            if (
+                matched in ("rm -rf ", "rm -fr ")
+                and _rm_removes_only_scratch(segment)
+            ):
+                matched = None
             if matched:
                 return {
                     "action": "block",

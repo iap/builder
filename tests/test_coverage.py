@@ -11,10 +11,70 @@ import pytest
 # --- __init__.py: pre_tool_call guard ---
 
 
-def test_pre_tool_call_blocks_rm_rf():
+def test_pre_tool_call_blocks_rm_rf_outside_scratch():
     import __init__ as plugin
 
-    result = plugin._plugin_pre_tool_call("terminal", {"command": "rm -rf /tmp/x"})
+    # Scratch paths are allowed since #124; anything else stays blocked.
+    result = plugin._plugin_pre_tool_call("terminal", {"command": "rm -rf /Users/iap/project"})
+    assert result is not None
+    assert result["action"] == "block"
+
+
+def test_pre_tool_call_blocks_ambiguous_or_escaping_rm_rf(tmp_path, monkeypatch):
+    """#124 allows only literal, absolute, scratch-contained rm -rf."""
+    import __init__ as plugin
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(plugin, "_SCRATCH_ROOTS", (str(scratch),))
+    monkeypatch.setattr(plugin.tempfile, "gettempdir", lambda: str(tmp_path / "other"))
+
+    for command in (
+        "rm -rf /",
+        f"rm -rf {scratch}",              # the scratch root itself
+        f"rm -rf {scratch}/../outside",   # resolves outside
+        'rm -rf "$D"',                   # expansion is unknowable from the string
+        f"rm -rf {scratch}/*",            # glob
+        "rm -rf relative/dir",
+        f"rm -rf {scratch}/sub > /dev/null",  # redirection is not a plain rm invocation
+        f"rm -rf {scratch}/sub; rm -rf /",
+    ):
+        result = plugin._plugin_pre_tool_call("terminal", {"command": command})
+        assert result is not None, command
+        assert result["action"] == "block", command
+
+
+def test_pre_tool_call_allows_literal_rm_rf_inside_scratch(tmp_path, monkeypatch):
+    import __init__ as plugin
+
+    scratch = tmp_path / "scratch"
+    (scratch / "sub").mkdir(parents=True)
+    monkeypatch.setattr(plugin, "_SCRATCH_ROOTS", (str(scratch),))
+    monkeypatch.setattr(plugin.tempfile, "gettempdir", lambda: str(tmp_path / "other"))
+
+    for command in (
+        f"rm -rf {scratch / 'sub'}",
+        f"rm -fr {scratch / 'sub'}/nested",
+        f"rm -Rf {scratch / 'sub'} {scratch / 'sub'}",
+    ):
+        assert plugin._plugin_pre_tool_call("terminal", {"command": command}) is None, command
+
+
+def test_pre_tool_call_blocks_rm_rf_through_a_symlink_out_of_scratch(tmp_path, monkeypatch):
+    import __init__ as plugin
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (scratch / "link").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable on this host")
+    monkeypatch.setattr(plugin, "_SCRATCH_ROOTS", (str(scratch),))
+    monkeypatch.setattr(plugin.tempfile, "gettempdir", lambda: str(tmp_path / "other"))
+
+    result = plugin._plugin_pre_tool_call("terminal", {"command": f"rm -rf {scratch / 'link'}"})
     assert result is not None
     assert result["action"] == "block"
 
